@@ -18,14 +18,18 @@ from PyQt5.QtWidgets import (
 
 from QtImageViewer import QtImageViewer
 from backend import backend
-from correspondences import load_correspondences, save_correspondences
+from correspondences import load_correspondences, load_reference_or_target, save_correspondences
 
 
 class tabbed_ui_func(QMainWindow):
     def __init__(self, image1_path, image2_path, txtfile_path, npyfile_path, csvfile_path,
-                 calibration_path=None, calibration_camera=None):
+                 calibration_path=None, calibration_camera=None, reference_csv_path=None):
         super(tabbed_ui_func, self).__init__()
-        self.setWindowTitle("Transplan — Homography Correspondences")
+        self.reference_csv_path = reference_csv_path
+        self._reference_seeded = False
+        self._reference_valid = True
+        self.setWindowTitle("Transplan — Homography Correspondences" +
+                            (" (reference top view locked)" if reference_csv_path else ""))
         self.b = backend()
         self.set_result_paths(txtfile_path, npyfile_path, csvfile_path)
         self.set_image_paths(image1_path, image2_path)
@@ -39,6 +43,14 @@ class tabbed_ui_func(QMainWindow):
 
         self._build_ui()
         self._connect_handlers()
+        if self.reference_csv_path:
+            # Reference mode preserves the top-view coordinates. Only paired
+            # removal is allowed when a reference landmark is no longer visible.
+            self.pushButton_DeleteLastPoint1.setEnabled(False)
+            self.pushButton_DeleteLastPoint2.setEnabled(False)
+            self.pushButton_OpenImage2.setEnabled(False)
+            self.pushButton_DoHomography.setToolTip(
+                "Review/reposition the inherited camera points before saving")
 
         # Show images AND saved correspondences automatically on startup.
         self.callback_OpenImage1()
@@ -86,11 +98,22 @@ class tabbed_ui_func(QMainWindow):
         ):
             toolbar.addWidget(button)
 
-        help_label = QLabel(
-            "Click either image to add points in matching order. Drag any numbered marker "
-            "to correct it. Right-drag: zoom area; right-double-click: fit image. "
-            "Actions → Remove pair by number deletes an old match."
-        )
+        if self.reference_csv_path:
+            instructions = (
+                "REFERENCE MODE: Cyan top-view landmarks are locked. Yellow camera "
+                "points were copied from the reference as INITIAL GUESSES; drag them "
+                "onto the same landmarks in the new camera image. "
+                "Use Actions → Remove pair by number for invisible landmarks. "
+                "New points cannot be added in this mode. Review the alignment "
+                "carefully before saving."
+            )
+        else:
+            instructions = (
+                "Click either image to add points in matching order. Drag any numbered "
+                "marker to correct it. Right-drag: zoom area; right-double-click: "
+                "fit image. Actions → Remove pair by number deletes an old match."
+            )
+        help_label = QLabel(instructions)
         help_label.setWordWrap(True)
         layout.addWidget(help_label)
 
@@ -160,19 +183,31 @@ class tabbed_ui_func(QMainWindow):
         self._open_image(self.graphicsView_Image2, self.image2_path, self.b.setFileName2)
 
     def _load_existing_correspondences(self):
-        if not os.path.isfile(self.csvfile_path):
+        if not self.reference_csv_path and not os.path.isfile(self.csvfile_path):
             self.statusBar().showMessage("No previous CSV; starting with empty correspondences.")
             return
         try:
-            points1, points2 = load_correspondences(self.csvfile_path)
+            if self.reference_csv_path:
+                points1, points2, self._reference_seeded = load_reference_or_target(
+                    self.reference_csv_path, self.csvfile_path)
+            else:
+                points1, points2 = load_correspondences(self.csvfile_path)
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot read correspondences", str(exc))
+            self._reference_valid = False
+            self.pushButton_DoHomography.setEnabled(False)
             return
         for point in points1:
             self._append_marker(1, point[0], point[1])
         for point in points2:
             self._append_marker(2, point[0], point[1])
-        self._update_status("Loaded {} existing point pairs from CSV".format(len(points1)))
+        if self._reference_seeded:
+            message = "Loaded {} reference pairs; camera positions are starting guesses only!".format(len(points1))
+        elif self.reference_csv_path:
+            message = "Resumed {} saved target pairs; reference top view is locked".format(len(points1))
+        else:
+            message = "Loaded {} existing point pairs from CSV".format(len(points1))
+        self._update_status(message)
 
     def _append_marker(self, which, x, y):
         if which == 1:
@@ -193,17 +228,18 @@ class tabbed_ui_func(QMainWindow):
         marker.setPos(float(x), float(y))
         marker.setPen(QPen(QColor(0, 0, 0), 1.5))
         marker.setBrush(QBrush(color))
-        marker.setFlags(
-            QGraphicsItem.ItemIsMovable |
-            QGraphicsItem.ItemIsSelectable |
-            QGraphicsItem.ItemIgnoresTransformations
-        )
+        flags = QGraphicsItem.ItemIsSelectable | QGraphicsItem.ItemIgnoresTransformations
+        if which == 1 or not self.reference_csv_path:
+            flags |= QGraphicsItem.ItemIsMovable
+        marker.setFlags(flags)
         marker.setZValue(50)
         label = QGraphicsTextItem(str(len(points)), marker)
         label.setFont(QFont("Arial", 11, QFont.Bold))
         label.setDefaultTextColor(color)
         label.setPos(8, -17)
-        marker.setToolTip("Point {} — drag to correct position".format(len(points)))
+        marker.setToolTip("Point {} — {}".format(
+            len(points), "locked reference top view" if which == 2 and self.reference_csv_path
+            else "drag to correct position"))
         scene.addItem(marker)
         markers.append(marker)
         labels.append(label)
@@ -256,15 +292,22 @@ class tabbed_ui_func(QMainWindow):
             points.pop(i)
             for new_idx, label in enumerate(labels, start=1):
                 label.setPlainText(str(new_idx))
-                markers[new_idx - 1].setToolTip("Point {} — drag to correct position".format(new_idx))
+                markers[new_idx - 1].setToolTip("Point {} — {}".format(
+                    new_idx, "locked reference top view"
+                    if markers is self.img2DrawnEllipses and self.reference_csv_path
+                    else "drag to correct position"))
         self._update_status("Removed correspondence #{}".format(number))
 
     def img1HandleLeftClick(self, x, y):
+        if self.reference_csv_path:
+            return  # Reference mode only repositions or removes existing pairs.
         if self.b.img1 is not None and 0 <= x < self.b.img1.shape[1] and 0 <= y < self.b.img1.shape[0]:
             self._append_marker(1, int(x), int(y))
             self._update_status()
 
     def img2HandleLeftClick(self, x, y):
+        if self.reference_csv_path:
+            return  # Reference top-view coordinates cannot change.
         if self.b.img2 is not None and 0 <= x < self.b.img2.shape[1] and 0 <= y < self.b.img2.shape[0]:
             self._append_marker(2, int(x), int(y))
             self._update_status()
@@ -275,6 +318,19 @@ class tabbed_ui_func(QMainWindow):
         return [[float(m.scenePos().x()), float(m.scenePos().y())] for m in markers]
 
     def callback_DoHomography(self):
+        if not self._reference_valid:
+            return
+        if self._reference_seeded:
+            response = QMessageBox.question(
+                self, "Confirm updated camera points",
+                "The camera points were copied from the REFERENCE video as initial "
+                "guesses. Have you reviewed and corrected their positions for the "
+                "current camera view? Saving without doing so can produce an "
+                "incorrect homography.",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if response != QMessageBox.Yes:
+                return
         points1 = self._current_points(self.img1DrawnEllipses)
         points2 = self._current_points(self.img2DrawnEllipses)
         if len(points1) != len(points2):
@@ -308,6 +364,7 @@ class tabbed_ui_func(QMainWindow):
             return
 
         self.pts1, self.pts2 = points1, points2
+        self._reference_seeded = False
         lens = " ({}, undistorted input)".format(self.b.calibration["model"]) if self.b.calibration else " (legacy coordinates)"
         self._update_status("Saved {} pairs, homography .npy/.txt/.csv{}".format(len(points1), lens))
         print("Saved {} correspondences to {}".format(len(points1), self.csvfile_path))

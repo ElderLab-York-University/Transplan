@@ -4,6 +4,7 @@ The coordinates are stored in the *original image pixel coordinates*, not
 coordinates of the scaled GUI viewport.
 """
 import csv
+from collections import Counter
 import math
 import os
 
@@ -41,3 +42,36 @@ def save_correspondences(path, street, top):
         writer = csv.writer(f)
         for a, b in zip(street, top):
             writer.writerow([a[0], a[1], b[0], b[1]])
+
+
+def load_reference_or_target(reference_csv_path, target_csv_path):
+    """Load reference points or resume an existing target calibration safely.
+
+    A saved target may contain a subset of the reference points (some landmarks
+    might be invisible after a camera shift), but its top pixels must come
+    unchanged from the reference. Returns (street, top, seeded_from_reference).
+    """
+    if not os.path.isfile(reference_csv_path):
+        raise FileNotFoundError("Reference correspondence CSV not found: {}".format(reference_csv_path))
+    reference_street, reference_top = load_correspondences(reference_csv_path)
+    if len(reference_top) < 4:
+        raise ValueError("Reference CSV needs at least four complete correspondences")
+    if not os.path.isfile(target_csv_path):
+        return reference_street, reference_top, True
+
+    target_street, target_top = load_correspondences(target_csv_path)
+    if len(target_top) < 4:
+        raise ValueError("Existing target CSV contains fewer than four pairs")
+    # Counter also prevents duplicate reference landmarks being reused more times
+    # than they occurred in the original CSV.
+    available = Counter(tuple(point) for point in reference_top)
+    for number, point in enumerate(target_top, 1):
+        key = tuple(point)
+        if available[key] <= 0:
+            raise ValueError(
+                "Existing target CSV top-view point #{} ({}) does not match any "
+                "unused point from the reference CSV. Back up/remove the target "
+                "CSV if you want to start from the reference instead.".format(number, point)
+            )
+        available[key] -= 1
+    return target_street, target_top, False

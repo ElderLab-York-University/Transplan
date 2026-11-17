@@ -7,6 +7,7 @@ import Segment
 import Detect
 from homography_calibration import (read_metadata, undistort_points, distort_points,
                                     undistort_image, resolve_homography_calibration)
+from homography_reference import prepare_reference_top_view
 # import homographygui.tabbed_ui_func as tui
 
 #hints the vars set for homography are 
@@ -20,6 +21,17 @@ from homography_calibration import (read_metadata, undistort_points, distort_poi
     # args.ReprojectedPkl
 
 def homographygui(args):
+    # Reference mode must use the identical top-view raster and original pixel
+    # coordinate system. Never substitute a different crop of the same map.
+    reference_csv = None
+    if getattr(args, "HomographyReferenceVideo", None):
+        if not args.Video:
+            raise ValueError("--HomographyReferenceVideo requires --Video for the target")
+        reference_csv = prepare_reference_top_view(
+            args.HomographyReferenceVideo, args.Video, args.TopView,
+            args.HomographyTopView,
+        )
+        print("Reusing reference top-view correspondences: {}".format(reference_csv))
     # assume homography repo is made in results
     # check if homography pair pictures are available with the video
     if not os.path.exists(args.HomographyTopView):
@@ -32,7 +44,7 @@ def homographygui(args):
         
 
     # lunch homography gui
-    lunch_homographygui(args)
+    lunch_homographygui(args, reference_csv=reference_csv)
     return SucLog("Homography GUI executed successfully")    
     # if all good lunch homographGUI
 
@@ -45,7 +57,7 @@ def download_top_view_image(args):
     else:
         print("automatic download only supported for GoogleMap topview")
 
-def lunch_homographygui(args):
+def lunch_homographygui(args, reference_csv=None):
     """Launch the editor with robust argument quoting and no cwd side-effects."""
     import subprocess
     import sys
@@ -59,6 +71,8 @@ def lunch_homographygui(args):
         "--Npy", os.path.abspath(args.HomographyNPY),
         "--Csv", os.path.abspath(args.HomographyCSV),
     ]
+    if reference_csv is not None:
+        cmd.extend(["--ReferenceCsv", os.path.abspath(reference_csv)])
     # Prefer an explicit override; otherwise use Transplan's existing
     # args.INTRINSICS_PATH (<dataset>/<video>.intrinsic_calibration.json).
     # The .npy's embedded calibration remains the fallback when absent.

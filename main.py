@@ -466,6 +466,9 @@ def get_parser():
 
     parser.add_argument("--VisTrack", help="If create video visualization of tracking", action="store_true")
     parser.add_argument("--HomographyGUI", help="If pop-up homography GUI", action="store_true")
+    parser.add_argument("--HomographyReferenceVideo", type=str, default=None,
+                        help="Reference video whose EmeryOrtho/TopView homography correspondences "
+                             "will seed the current video (requires --HomographyGUI)")
     parser.add_argument("--Frame", help="visualize the N first frame instead of all of them", type=int, default=10)
     parser.add_argument("--VisHomographyGUI", help="to visualize homography-gui results", action="store_true")
     parser.add_argument("--HomographyIntrinsics", type=str, default=None,
@@ -596,6 +599,8 @@ if __name__ == "__main__":
     # ferch the arguments
     parser = get_parser()
     args = parser.parse_args()
+    if args.HomographyReferenceVideo and not args.HomographyGUI:
+        parser.error("--HomographyReferenceVideo requires --HomographyGUI")
 
     # check if the opeerations should be performed cross camera
     if args.MultiCam:
