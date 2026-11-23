@@ -13,7 +13,7 @@ from PyQt5.QtGui import QColor, QBrush, QFont, QImage, QPen
 from PyQt5.QtWidgets import (
     QAction, QDialog, QGraphicsEllipseItem, QGraphicsItem, QGraphicsTextItem,
     QHBoxLayout, QInputDialog, QLabel, QMainWindow, QMessageBox, QPushButton,
-    QVBoxLayout, QWidget,
+    QSpinBox, QToolBar, QVBoxLayout, QWidget,
 )
 
 from QtImageViewer import QtImageViewer
@@ -39,9 +39,11 @@ class tabbed_ui_func(QMainWindow):
         self.pts1, self.pts2 = [], []
         self.img1DrawnEllipses, self.img1DrawnTexts = [], []
         self.img2DrawnEllipses, self.img2DrawnTexts = [], []
+        self._selected_pair = -1
         self._preview_dialog = None
 
         self._build_ui()
+        self._build_pair_navigation()
         self._connect_handlers()
         if self.reference_csv_path:
             # Reference mode preserves the top-view coordinates. Only paired
@@ -145,6 +147,99 @@ class tabbed_ui_func(QMainWindow):
         remove_last_action.triggered.connect(self.remove_last_pair)
         menu.addAction(remove_last_action)
 
+    def _build_pair_navigation(self):
+        """Add synchronized pair selection and focus controls to the toolbar."""
+        toolbar = QToolBar("Correspondence navigation", self)
+        toolbar.setObjectName("correspondenceNavigationToolbar")
+        self.addToolBar(Qt.TopToolBarArea, toolbar)
+
+        toolbar.addWidget(QLabel(" Pair: "))
+        self.previous_pair_button = QPushButton("◀ Previous")
+        self.previous_pair_button.clicked.connect(self._select_previous_pair)
+        toolbar.addWidget(self.previous_pair_button)
+
+        self.pair_number = QSpinBox()
+        self.pair_number.setObjectName("pairNumberSelector")
+        self.pair_number.setPrefix("#")
+        self.pair_number.setRange(1, 1)
+        self.pair_number.setEnabled(False)
+        self.pair_number.setToolTip("Select a correspondence to highlight and focus both images")
+        self.pair_number.valueChanged.connect(self._select_pair_number)
+        toolbar.addWidget(self.pair_number)
+
+        self.next_pair_button = QPushButton("Next ▶")
+        self.next_pair_button.clicked.connect(self._select_next_pair)
+        toolbar.addWidget(self.next_pair_button)
+
+        fit_button = QPushButton("Fit both images")
+        fit_button.setToolTip("Reset both image views to show the full images")
+        fit_button.clicked.connect(self._fit_both_images)
+        toolbar.addWidget(fit_button)
+        self._refresh_pair_navigation()
+
+    def _pair_count(self):
+        return min(len(self.img1DrawnEllipses), len(self.img2DrawnEllipses))
+
+    def _refresh_pair_navigation(self):
+        count = self._pair_count()
+        self.pair_number.blockSignals(True)
+        self.pair_number.setRange(1, max(1, count))
+        self.pair_number.setEnabled(count > 0)
+        if count:
+            index = min(max(self._selected_pair, 0), count - 1)
+            self.pair_number.setValue(index + 1)
+        else:
+            index = -1
+            self.pair_number.setValue(1)
+        self.pair_number.blockSignals(False)
+        self._selected_pair = index
+        self.previous_pair_button.setEnabled(count > 1 and index > 0)
+        self.next_pair_button.setEnabled(count > 1 and index < count - 1)
+        self._highlight_selected_pair()
+
+    def _highlight_selected_pair(self):
+        for markers in (self.img1DrawnEllipses, self.img2DrawnEllipses):
+            for index, marker in enumerate(markers):
+                if index == self._selected_pair:
+                    marker.setPen(QPen(QColor(255, 60, 30), 3))
+                    marker.setZValue(60)
+                else:
+                    marker.setPen(QPen(QColor(0, 0, 0), 1.5))
+                    marker.setZValue(50)
+
+    def _select_pair_number(self, number):
+        index = number - 1
+        if index < 0 or index >= self._pair_count():
+            return
+        self._selected_pair = index
+        self._highlight_selected_pair()
+        for viewer, markers in (
+            (self.graphicsView_Image1, self.img1DrawnEllipses),
+            (self.graphicsView_Image2, self.img2DrawnEllipses),
+        ):
+            position = markers[index].scenePos()
+            viewer.focusOnPoint(position.x(), position.y())
+        self.previous_pair_button.setEnabled(index > 0)
+        self.next_pair_button.setEnabled(index < self._pair_count() - 1)
+        self._update_status("Focused correspondence #{}".format(number))
+
+    def _select_previous_pair(self):
+        if self._selected_pair > 0:
+            self.pair_number.setValue(self._selected_pair)
+
+    def _select_next_pair(self):
+        if self._selected_pair + 1 < self._pair_count():
+            self.pair_number.setValue(self._selected_pair + 2)
+
+    def _fit_both_images(self):
+        self.graphicsView_Image1.fitImage()
+        self.graphicsView_Image2.fitImage()
+
+    def _select_pair_after_refresh(self):
+        self._refresh_pair_navigation()
+        if self._selected_pair >= 0:
+            self._select_pair_number(self._selected_pair + 1)
+
     def _connect_handlers(self):
         self.pushButton_DoHomography.clicked.connect(self.callback_DoHomography)
         self.pushButton_OpenImage1.clicked.connect(self.callback_OpenImage1)
@@ -208,8 +303,11 @@ class tabbed_ui_func(QMainWindow):
         else:
             message = "Loaded {} existing point pairs from CSV".format(len(points1))
         self._update_status(message)
+        if self._pair_count():
+            self._select_pair_number(1)
 
     def _append_marker(self, which, x, y):
+        previous_pair_count = self._pair_count()
         if which == 1:
             points = self.pts1
             markers = self.img1DrawnEllipses
@@ -243,6 +341,9 @@ class tabbed_ui_func(QMainWindow):
         scene.addItem(marker)
         markers.append(marker)
         labels.append(label)
+        self._refresh_pair_navigation()
+        if self._pair_count() > previous_pair_count:
+            self._select_pair_number(self._pair_count())
 
     def _update_status(self, prefix=""):
         counts = "Camera: {} points | Top: {} points".format(
@@ -260,6 +361,7 @@ class tabbed_ui_func(QMainWindow):
             scene.removeItem(markers.pop())
             labels.pop()
             points.pop()
+        self._select_pair_after_refresh()
         self._update_status()
 
     def callback_DeleteLastPoint1(self):
@@ -296,7 +398,12 @@ class tabbed_ui_func(QMainWindow):
                     new_idx, "locked reference top view"
                     if markers is self.img2DrawnEllipses and self.reference_csv_path
                     else "drag to correct position"))
-        self._update_status("Removed correspondence #{}".format(number))
+        self._selected_pair = min(self._selected_pair, self._pair_count() - 1)
+        self._refresh_pair_navigation()
+        if self._selected_pair >= 0:
+            self._select_pair_number(self._selected_pair + 1)
+        else:
+            self._update_status("Removed correspondence #{}".format(number))
 
     def img1HandleLeftClick(self, x, y):
         if self.reference_csv_path:

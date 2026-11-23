@@ -144,6 +144,24 @@ class QtImageViewer(QGraphicsView):
             self.zoomStack = []  # Clear the zoom stack (in case we got here because of an invalid zoom).
             self.fitInView(self.sceneRect(), self.aspectRatioMode)  # Show entire image (use current aspect ratio mode).
 
+    def focusOnPoint(self, x, y, fraction=0.18):
+        """Zoom to a region around an image-space point and center it in view."""
+        if not self.hasImage():
+            return
+        bounds = self.sceneRect()
+        width = max(1.0, bounds.width() * fraction)
+        height = max(1.0, bounds.height() * fraction)
+        left = min(max(x - width / 2.0, bounds.left()), bounds.right() - width)
+        top = min(max(y - height / 2.0, bounds.top()), bounds.bottom() - height)
+        focus_rect = QRectF(left, top, width, height).intersected(bounds)
+        self.zoomStack = [focus_rect]
+        self.updateViewer()
+
+    def fitImage(self):
+        """Reset zoom and show the complete image."""
+        self.zoomStack = []
+        self.updateViewer()
+
     def resizeEvent(self, event):
         """ Maintain current zoom on resize.
         """
