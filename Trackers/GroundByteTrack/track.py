@@ -139,6 +139,8 @@ def track(args, *unused):
         raise ValueError("ForNFrames must be nonnegative")
 
     tracker = GroundByteTracker(config, fps=fps)
+    if video_width > 0 and video_height > 0:
+        tracker.image_size = (video_width, video_height)
     if len(detections):
         frame_values = pd.to_numeric(detections.fn, errors="raise").to_numpy()
         if not np.isfinite(frame_values).all() or not np.all(frame_values == frame_values.astype(int)):

@@ -22,6 +22,10 @@ Thumbs.db
 ################
 *.pyc
 *__pychace__/*
+__pycache__/
+*.py[cod]
+*.dll
+.DS_Store
 
 # The Resuls file under DemoDataset
 ./DemoDataset/Split1/Segment1/Source1/Results/*
